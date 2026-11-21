@@ -59,7 +59,7 @@
 				
 				<option value="file1">github.com/emer/egomlx/egomlx/enumgen.go (1.4%)</option>
 				
-				<option value="file2">github.com/emer/egomlx/egomlx/layer.go (45.8%)</option>
+				<option value="file2">github.com/emer/egomlx/egomlx/layer.go (47.4%)</option>
 				
 				<option value="file3">github.com/emer/egomlx/egomlx/layerparams.go (20.0%)</option>
 				
@@ -69,7 +69,7 @@
 				
 				<option value="file6">github.com/emer/egomlx/egomlx/looper.go (0.0%)</option>
 				
-				<option value="file7">github.com/emer/egomlx/egomlx/network.go (79.7%)</option>
+				<option value="file7">github.com/emer/egomlx/egomlx/network.go (80.3%)</option>
 				
 				<option value="file8">github.com/emer/egomlx/egomlx/networkbase.go (5.5%)</option>
 				
@@ -614,6 +614,12 @@ type Layer struct {
         // PrevAct has the final Act values of the previous trial, [NData][NUnits],
         // saved in [Network.ApplyExts], for carryover ([NetworkParams.Decay]).
         PrevAct []float32 `display:"-"`
+
+        // CycleActs has the Act values of this (non-input) layer on every
+        // cycle of recurrent settling in the last [Network.Forward], in
+        // [NCycles][NData][NUnits] order, if [Network.RecordCycles] is set
+        // (see [Layer.CycleAct]).
+        CycleActs []float32 `display:"-"`
 
         // Input is the graph input node for an input layer -- the
         // runtime values of the layer's Act, with no transformation.
@@ -1216,6 +1222,25 @@ func (ly *Layer) setBiasValues(vals []float32) {
                 return
 </span>        }
         <span class="cov0" title="0">ly.readbackBias()</span>
+}
+
+// CycleAct returns the Act values of the layer on the given cycle of
+// settling (0-based) of the last [Network.Forward], for data-parallel
+// index di, from [Layer.CycleActs] (with [Network.RecordCycles]), using
+// vals as the buffer if it has the right size. It returns nil if the
+// cycle values are not available.
+func (ly *Layer) CycleAct(cyc, di int, vals []float32) []float32 {
+        <span class="cov8" title="1">nData := ly.Network.NData
+        nu := ly.Shape.Len()
+        st := (cyc*nData + di) * nu
+        if cyc &lt; 0 || di &lt; 0 || di &gt;= nData || st+nu &gt; len(ly.CycleActs) </span>{
+                <span class="cov8" title="1">return nil
+</span>        }
+        <span class="cov8" title="1">if len(vals) != nu </span>{
+                <span class="cov8" title="1">vals = make([]float32, nu)
+</span>        }
+        <span class="cov8" title="1">copy(vals, ly.CycleActs[st:st+nu])
+        return vals</span>
 }
 </pre>
 		
@@ -1873,6 +1898,14 @@ type Network struct {
         // the graph outputs, of the Net and Act values.
         OutputLayers []*Layer `display:"-"`
 
+        // RecordCycles makes [Forward] also read back the Act values of
+        // every non-input layer on every cycle of recurrent settling
+        // ([NetworkParams.NCycles]), into [Layer.CycleActs], for analyzing
+        // the settling dynamics. It has the cost of the extra readback.
+        // It must be set before [Build], or followed by [UpdateParams]
+        // (the graph outputs are fixed when it is compiled).
+        RecordCycles bool
+
         // TargetLayers are the [Target] type layers, in order, among the
         // OutputLayers -- their Targ values are additional inputs to the
         // training graph, driving the loss for the backward pass.
@@ -2349,7 +2382,11 @@ func (nt *Network) buildModelFn(scope *model.Scope, g *graph.Graph, inputs []*gr
         }
         <span class="cov8" title="1">ncyc := max(nt.Params.NCycles, 1)
         prev := make(map[*Layer]*graph.Node) // activity at the end of the previous cycle
-        for cyc := range ncyc </span>{
+        var cycActs [][]*graph.Node          // [layer][cycle], for RecordCycles
+        if nt.RecordCycles </span>{
+                <span class="cov8" title="1">cycActs = make([][]*graph.Node, len(nt.OutputLayers))
+</span>        }
+        <span class="cov8" title="1">for cyc := range ncyc </span>{
                 <span class="cov8" title="1">for li, ly := range nt.OutputLayers </span>{
                         <span class="cov8" title="1">switch </span>{
                         case cyc &gt; 0:
@@ -2366,10 +2403,18 @@ func (nt *Network) buildModelFn(scope *model.Scope, g *graph.Graph, inputs []*gr
                                 <span class="cov0" title="0">panic(err)</span>
                         }
                 }
+                <span class="cov8" title="1">for li, ly := range nt.OutputLayers </span>{
+                        <span class="cov8" title="1">if cycActs != nil </span>{
+                                <span class="cov8" title="1">cycActs[li] = append(cycActs[li], ly.Act)
+</span>                        }
+                }
         }
         <span class="cov8" title="1">var outs []*graph.Node
         for _, ly := range nt.OutputLayers </span>{
                 <span class="cov8" title="1">outs = append(outs, ly.Net, ly.Act)
+</span>        }
+        <span class="cov8" title="1">for _, acts := range cycActs </span>{ // [NCycles, NData, NUnits]
+                <span class="cov8" title="1">outs = append(outs, graph.Stack(acts, 0))
 </span>        }
         <span class="cov8" title="1">return outs</span>
 }
@@ -2544,6 +2589,14 @@ func (nt *Network) Forward() error {
         <span class="cov8" title="1">for li, ly := range nt.OutputLayers </span>{
                 <span class="cov8" title="1">ly.readbackAct(outs[2*li : 2*li+2])
 </span>        }
+        <span class="cov8" title="1">if nt.RecordCycles </span>{
+                <span class="cov8" title="1">nOut := 2 * len(nt.OutputLayers)
+                for li, ly := range nt.OutputLayers </span>{
+                        <span class="cov8" title="1">if nOut+li &lt; len(outs) </span>{
+                                <span class="cov8" title="1">ly.CycleActs = tensors.MustCopyFlatData[float32](outs[nOut+li])
+</span>                        }
+                }
+        }
         <span class="cov8" title="1">nt.ForwardTimer.Stop()
         for _, ly := range nt.OutputLayers </span>{
                 <span class="cov8" title="1">ly.readbackBias()
@@ -5342,7 +5395,9 @@ import (
         "github.com/emer/emergent/v2/egui"
         "github.com/emer/emergent/v2/env"
         "github.com/emer/emergent/v2/looper"
+        "github.com/emer/emergent/v2/netview"
         "github.com/emer/emergent/v2/paths"
+        "github.com/gomlx/gomlx/ml/model"
 )
 
 //go:embed random_5x5_25.tsv
@@ -5449,7 +5504,7 @@ func (ss *Sim) ConfigSim() {
         <span class="cov0" title="0">ss.Root, _ = tensorfs.NewDir("Root")
         tensorfs.CurRoot = ss.Root
         ss.Net = egomlx.NewNetwork(ss.Config.Name)
-        ss.Params.Config(NetworkParams, LayerParams, PathParams, ss.Config.Params.Sheet, ss.Config.Params.Tag, "github.com/emer/egomlx/sims/ra25", reflect.ValueOf(ss))
+        ss.configParams()
         ss.RandSeeds.Init(100) // max 100 runs
         ss.InitRandSeed(0)
 </span>        // ss.ConfigInputs()
@@ -5465,19 +5520,63 @@ func (ss *Sim) ConfigSim() {
 </span>        }
 }
 
-// ConfigEnv configures the train and test environments,
-// using the embedded 25 random input / output patterns.
-func (ss *Sim) ConfigEnv() {
-        // Can be called multiple times -- don't re-create
-        <span class="cov0" title="0">var trn, tst *env.FixedTable
-        if len(ss.Envs) == 0 </span>{
-                <span class="cov0" title="0">trn = &amp;env.FixedTable{}
-                tst = &amp;env.FixedTable{}
-</span>        } else {
-                <span class="cov0" title="0">trn = ss.Envs.ByMode(Train).(*env.FixedTable)
-                tst = ss.Envs.ByMode(Test).(*env.FixedTable)
-</span>        }
+func (ss *Sim) configParams() {
+        <span class="cov0" title="0">ss.Params.Config(NetworkParams, LayerParams, PathParams, ss.Config.Params.Sheet, ss.Config.Params.Tag, "github.com/emer/egomlx/sims/ra25", reflect.ValueOf(ss))
+</span>}
 
+// ReConfig applies the current Config to the sim, as the Config button
+// does: it makes new environments, rebuilds the network (with new
+// weights), loops, and stats (deleting all the data in Root, so all
+// stats data is reset), and then calls Init.
+// The egomlx Network has no DeleteAll, so a new Network is made,
+// after releasing the compiled graphs and compute backend of the
+// old one (see [releaseNet]).
+// Config.GUI cannot be changed this way.
+func (ss *Sim) ReConfig() {
+        <span class="cov0" title="0">errors.Log(ss.Root.DeleteAll())
+        ss.configParams()
+        ss.OpenInputs()
+        ss.ConfigEnv()
+        releaseNet(ss.Net)
+        ss.Net = egomlx.NewNetwork(ss.Config.Name)
+        ss.ConfigNet(ss.Net)
+        ss.ConfigLoops()
+        ss.ConfigStats()
+        if ss.GUI.Active </span>{
+                <span class="cov0" title="0">ss.configNetView(ss.GUI.NetViews[0])
+                ss.GUI.UpdateFiles()
+</span>        }
+        <span class="cov0" title="0">ss.Init()
+        if ss.GUI.Active </span>{
+                <span class="cov0" title="0">ss.GUI.Toolbar.Update() // the looper controls show the loops' step settings
+                ss.GUI.UpdateWindow()
+</span>        }
+}
+
+// releaseNet releases the gomlx resources of the given network that
+// is no longer used: its compiled graph executors and compute backend.
+func releaseNet(net *egomlx.Network) {
+        <span class="cov0" title="0">if net == nil </span>{
+                <span class="cov0" title="0">return
+</span>        }
+        <span class="cov0" title="0">for _, ex := range []*model.Exec{net.Exec, net.TrainExec, net.TrainVisExec} </span>{
+                <span class="cov0" title="0">if ex != nil </span>{
+                        <span class="cov0" title="0">ex.Finalize()
+</span>                }
+        }
+        <span class="cov0" title="0">if net.Backend != nil &amp;&amp; !net.Backend.IsFinalized() </span>{
+                <span class="cov0" title="0">net.Backend.Finalize()
+</span>        }
+}
+
+// ConfigEnv makes new train and test environments, replacing any
+// existing ones (see [Sim.ReConfig]), using the embedded 25 random
+// input / output patterns.
+func (ss *Sim) ConfigEnv() {
+        <span class="cov0" title="0">ss.Envs = env.Envs{}
+        trn := &amp;env.FixedTable{}
+        tst := &amp;env.FixedTable{}
+</span>
         <span class="cov0" title="0">inputs := tensorfs.DirTable(ss.Root.Dir("Inputs/Train"), nil)
 </span>
         // note: names must be standard here!
@@ -5494,8 +5593,8 @@ func (ss *Sim) ConfigEnv() {
         tst.Init(0)
 </span>
         // note: names must be in place when adding
-        <span class="cov0" title="0">ss.Envs.Add(trn, tst)</span>
-}
+        <span class="cov0" title="0">ss.Envs.Add(trn, tst)
+</span>}
 
 // ConfigNet configures the network structure:
 // a feedforward network with a 5x5 Input, two Hidden layers,
@@ -5564,8 +5663,11 @@ func (ss *Sim) NetViewUpdater(mode enums.Enum) *egomlx.NetViewUpdate {
 }
 
 // ConfigLoops configures the control loops: Training, Testing
+// When called again (see [Sim.ReConfig]), it recycles the existing
+// ss.Loops, keeping the step settings of the GUI.
 func (ss *Sim) ConfigLoops() {
-        <span class="cov0" title="0">ls := looper.NewStacks()
+        <span class="cov0" title="0">ls, prev := looper.RecycleStacks(ss.Loops)
+        ss.Loops = ls
 </span>
         <span class="cov0" title="0">trials := int(math32.IntMultipleGE(float32(ss.Config.Run.Trials), float32(ss.Config.Run.NData)))
         cycles := ss.Config.Run.Cycles
@@ -5640,7 +5742,7 @@ func (ss *Sim) ConfigLoops() {
         <span class="cov0" title="0">if ss.Config.Debug </span>{
                 <span class="cov0" title="0">mpi.Println(ls.DocString())
 </span>        }
-        <span class="cov0" title="0">ss.Loops = ls</span>
+        <span class="cov0" title="0">ls.CopyStepSettings(prev)</span>
 }
 
 // ApplyInputs applies input patterns from given environment for given mode,
@@ -5831,7 +5933,8 @@ func (ss *Sim) StatsInit() {
 // The output error is live -- Err tracks the network's current output
 // error, and falls as the network learns.
 func (ss *Sim) ConfigStats() {
-        <span class="cov0" title="0">ss.Stats = ss.Root.Dir("Stats")
+        <span class="cov0" title="0">ss.StatFuncs = nil
+        ss.Stats = ss.Root.Dir("Stats")
         ss.Current = ss.Stats.Dir("Current")
 </span>
         <span class="cov0" title="0">ss.SetRunName()
@@ -5972,11 +6075,7 @@ func (ss *Sim) ConfigGUI(b tree.Node) {
         <span class="cov0" title="0">ss.GUI.MakeBody(b, ss, ss.Root, ss.Config.Name, ss.Config.Title, ss.Config.Doc)
         ss.GUI.StopLevel = Trial
         nv := ss.GUI.AddNetView("Network")
-        nv.Settings.MaxRecs = 2 * ss.Config.Run.Cycles
-        nv.Settings.Raster.Max = ss.Config.Run.Cycles
-        nv.SetNet(ss.Net)
-        ss.TrainUpdate.Config(nv, egomlx.Trial, ss.StatCounters)
-        ss.TestUpdate.Config(nv, egomlx.Trial, ss.StatCounters)
+        ss.configNetView(nv)
         ss.GUI.OnStop = func(mode, level enums.Enum) </span>{
                 <span class="cov0" title="0">vu := ss.NetViewUpdater(mode)
                 vu.UpdateWhenStopped(mode, level)
@@ -5989,11 +6088,29 @@ func (ss *Sim) ConfigGUI(b tree.Node) {
         ss.GUI.FinalizeGUI(false)</span>
 }
 
+// configNetView configures the network view for the current network.
+func (ss *Sim) configNetView(nv *netview.NetView) {
+        <span class="cov0" title="0">nv.Settings.MaxRecs = 2 * ss.Config.Run.Cycles
+        nv.Settings.Raster.Max = ss.Config.Run.Cycles
+        nv.SetNet(ss.Net)
+        ss.TrainUpdate.Config(nv, egomlx.Trial, ss.StatCounters)
+        ss.TestUpdate.Config(nv, egomlx.Trial, ss.StatCounters)
+</span>}
+
 // MakeToolbar makes the custom toolbar items.
 func (ss *Sim) MakeToolbar(p *tree.Plan) {
         <span class="cov0" title="0">ss.GUI.AddLooperCtrl(p, ss.Loops)
 </span>
         <span class="cov0" title="0">tree.Add(p, func(w *core.Separator) </span>{<span class="cov0" title="0"></span>})
+        <span class="cov0" title="0">ss.GUI.AddToolbarItem(p, egui.ToolbarItem{
+                Label:   "Config",
+                Icon:    icons.Settings,
+                Tooltip: "Applies the current Config settings: makes new environments, rebuilds the network (with new weights), loops, and stats (resetting all stats data), and then does Init. GPU and GUI cannot be changed.",
+                Active:  egui.ActiveStopped,
+                Func: func() </span>{
+                        <span class="cov0" title="0">ss.ReConfig()
+</span>                },
+        })
         <span class="cov0" title="0">ss.GUI.AddToolbarItem(p, egui.ToolbarItem{
                 Label:   "New Seed",
                 Icon:    icons.Add,
