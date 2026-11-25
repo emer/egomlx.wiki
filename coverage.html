@@ -59,9 +59,9 @@
 				
 				<option value="file1">github.com/emer/egomlx/egomlx/enumgen.go (1.4%)</option>
 				
-				<option value="file2">github.com/emer/egomlx/egomlx/layer.go (47.4%)</option>
+				<option value="file2">github.com/emer/egomlx/egomlx/layer.go (47.9%)</option>
 				
-				<option value="file3">github.com/emer/egomlx/egomlx/layerparams.go (20.0%)</option>
+				<option value="file3">github.com/emer/egomlx/egomlx/layerparams.go (23.8%)</option>
 				
 				<option value="file4">github.com/emer/egomlx/egomlx/layerstats.go (0.0%)</option>
 				
@@ -134,8 +134,18 @@ type ActParams struct {
         // Dropout is the probability of setting each unit's activity to zero,
         // on each cycle of the training passes only (Backward), with the other
         // activities scaled by 1 / (1 - Dropout) to keep the mean the same.
-        // It has no effect on Forward (testing) passes. 0 = no dropout.
+        // It has no effect on Forward (testing) passes (see TestDropout).
+        // 0 = no dropout.
         Dropout float64 `default:"0" min:"0" max:"1"`
+
+        // TestDropout is the probability of setting each unit's activity to
+        // zero on each cycle of the Forward (testing) passes, with the other
+        // activities scaled by 1 / (1 - TestDropout), as Dropout does in
+        // training. A new random pattern is used on every pass, so the same
+        // input can give different outputs, as with Noise. It is independent
+        // of Dropout, so a network can be tested with a different amount of
+        // dropout than it was trained with (or with none). 0 = no dropout.
+        TestDropout float64 `default:"0" min:"0" max:"1"`
 }
 
 // ActFuns enumerates the activation functions that can be applied
@@ -1029,7 +1039,11 @@ func (ly *Layer) buildLayer(scope *Scope, prev map[*Layer]*graph.Node, first boo
 </span>        }
         <span class="cov8" title="1">ly.Net = net
         act := applyAct(ly.Params.Act, net)
-        if dr := ly.Params.Act.Dropout; dr &gt; 0 &amp;&amp; ly.Network != nil &amp;&amp; ly.Network.buildingTrain </span>{
+        dr := ly.Params.Act.TestDropout
+        if ly.Network != nil &amp;&amp; ly.Network.buildingTrain </span>{
+                <span class="cov8" title="1">dr = ly.Params.Act.Dropout
+</span>        }
+        <span class="cov8" title="1">if dr &gt; 0 &amp;&amp; ly.Network != nil </span>{
                 <span class="cov8" title="1">keep := graph.GreaterThan(scope.RandomUniform(g, act.Shape()), graph.Scalar(g, act.DType(), dr))
                 act = graph.Where(keep, graph.DivScalar(act, 1-dr), graph.ZerosLike(act))
 </span>        }
@@ -1294,6 +1308,7 @@ func (lp *LayerParams) Defaults() {
         lp.Act.LeakySlope = 0.01
         lp.Act.Noise = 0
         lp.Act.Dropout = 0
+        lp.Act.TestDropout = 0
 </span>}
 
 // Update is called when a parameter is changed to update any
