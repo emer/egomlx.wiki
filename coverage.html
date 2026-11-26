@@ -69,7 +69,7 @@
 				
 				<option value="file6">github.com/emer/egomlx/egomlx/looper.go (0.0%)</option>
 				
-				<option value="file7">github.com/emer/egomlx/egomlx/network.go (80.3%)</option>
+				<option value="file7">github.com/emer/egomlx/egomlx/network.go (80.4%)</option>
 				
 				<option value="file8">github.com/emer/egomlx/egomlx/networkbase.go (5.5%)</option>
 				
@@ -1791,6 +1791,7 @@ import (
         "cogentcore.org/core/base/timer"
         "fmt"
         "slices"
+        "strings"
 
         "cogentcore.org/core/base/errors"
         "cogentcore.org/core/math32"
@@ -2451,7 +2452,34 @@ func (nt *Network) InitWeights() {
 </span>                        }
                 }
         }
-        <span class="cov8" title="1">nt.ReadWeights()</span>
+        <span class="cov8" title="1">nt.ReadWeights()
+        errors.Log(nt.ResetOptimizer())</span>
+}
+
+// ResetOptimizer resets the state of the optimizer to its initial
+// values: the global step count, and the step count and gradient
+// moments of Adam (and its variants) are set to 0. It is called by
+// [Network.InitWeights], so that each new run starts the optimizer
+// fresh: otherwise the moments of the previous run would carry over,
+// including any NaN values from a run that diverged, which would make
+// all the following runs NaN from their start.
+func (nt *Network) ResetOptimizer() error {
+        <span class="cov8" title="1">if nt.Store == nil </span>{
+                <span class="cov0" title="0">return nil
+</span>        }
+        <span class="cov8" title="1">adam := "/" + optimizer.AdamDefaultScope
+        var errs []error
+        for v := range nt.Store.IterVariables() </span>{
+                <span class="cov8" title="1">sc := v.Scope()
+                isStep := v.Name() == optimizer.GlobalStepVariableName &amp;&amp; strings.Trim(sc, "/") == ""
+                if !isStep &amp;&amp; sc != adam &amp;&amp; !strings.HasPrefix(sc, adam+"/") </span>{
+                        <span class="cov8" title="1">continue</span>
+                }
+                <span class="cov8" title="1">if err := v.SetValue(tensors.FromShape(v.Shape())); err != nil </span>{
+                        <span class="cov0" title="0">errs = append(errs, fmt.Errorf("Network %s: ResetOptimizer: %s/%s: %w", nt.Name, sc, v.Name(), err))
+</span>                }
+        }
+        <span class="cov8" title="1">return errors.Join(errs...)</span>
 }
 
 // InitActs initializes all activation state values to zero,
